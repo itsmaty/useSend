@@ -1,5 +1,10 @@
 name: Publish Docker
 
+# Builds the web app and the SMTP proxy for amd64 and arm64 and publishes them
+# to the GitHub Container Registry of the repository owner, so a fork publishes
+# to its own namespace (ghcr.io/<owner>/usesend). Docker Hub images are only
+# published from the upstream repository.
+
 on:
   push:
     tags:
@@ -47,6 +52,7 @@ jobs:
         uses: docker/setup-qemu-action@v3
 
       - name: Login to DockerHub
+        if: github.repository_owner == 'usesend'
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -66,8 +72,11 @@ jobs:
           DOCKER_FILE: ${{ matrix.app.dockerfile }}
           CONTEXT: ${{ matrix.app.context }}
         run: |
-          APP_VERSION="$(git name-rev --tags --name-only $(git rev-parse HEAD) | head -n 1 | sed 's/\^0//')"
+          # The tag being built. For a run that is not on a tag, the nearest tag
+          # plus distance (v1.2.3-4-gabc1234), or the short SHA without tags.
+          APP_VERSION="$(git describe --tags --always)"
           GIT_SHA="$(git rev-parse HEAD)"
+          GHCR_IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$APP-$BUILD_PLATFORM"
 
           docker build \
             -f "$DOCKER_FILE" \
@@ -77,12 +86,13 @@ jobs:
             -t "usesend/$APP-$BUILD_PLATFORM:latest" \
             -t "usesend/$APP-$BUILD_PLATFORM:$GIT_SHA" \
             -t "usesend/$APP-$BUILD_PLATFORM:$APP_VERSION" \
-            -t "ghcr.io/usesend/$APP-$BUILD_PLATFORM:latest" \
-            -t "ghcr.io/usesend/$APP-$BUILD_PLATFORM:$GIT_SHA" \
-            -t "ghcr.io/usesend/$APP-$BUILD_PLATFORM:$APP_VERSION" \
+            -t "$GHCR_IMAGE:latest" \
+            -t "$GHCR_IMAGE:$GIT_SHA" \
+            -t "$GHCR_IMAGE:$APP_VERSION" \
             "$CONTEXT"
 
       - name: Push the docker image to DockerHub
+        if: github.repository_owner == 'usesend'
         run: docker push --all-tags "usesend/$APP-$BUILD_PLATFORM"
         env:
           BUILD_PLATFORM: ${{ matrix.os == 'ubuntu-24.04-arm' && 'arm64' || 'amd64' }}
@@ -91,7 +101,7 @@ jobs:
           CONTEXT: ${{ matrix.app.context }}
 
       - name: Push the docker image to GitHub Container Registry
-        run: docker push --all-tags "ghcr.io/usesend/$APP-$BUILD_PLATFORM"
+        run: docker push --all-tags "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$APP-$BUILD_PLATFORM"
         env:
           BUILD_PLATFORM: ${{ matrix.os == 'ubuntu-24.04-arm' && 'arm64' || 'amd64' }}
           APP: ${{ matrix.app.name }}
@@ -109,6 +119,7 @@ jobs:
           fetch-depth: 0
 
       - name: Login to DockerHub
+        if: github.repository_owner == 'usesend'
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -122,8 +133,9 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Create and push DockerHub manifest
+        if: github.repository_owner == 'usesend'
         run: |
-          APP_VERSION="$(git name-rev --tags --name-only $(git rev-parse HEAD) | head -n 1 | sed 's/\^0//')"
+          APP_VERSION="$(git describe --tags --always)"
           GIT_SHA="$(git rev-parse HEAD)"
 
           for APP_NAME in usesend smtp-proxy; do
@@ -149,26 +161,27 @@ jobs:
 
       - name: Create and push GitHub Container Registry manifest
         run: |
-          APP_VERSION="$(git name-rev --tags --name-only $(git rev-parse HEAD) | head -n 1 | sed 's/\^0//')"
+          APP_VERSION="$(git describe --tags --always)"
           GIT_SHA="$(git rev-parse HEAD)"
+          GHCR="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
 
           for APP_NAME in usesend smtp-proxy; do
             docker manifest create \
-              ghcr.io/usesend/$APP_NAME:latest \
-              --amend ghcr.io/usesend/$APP_NAME-amd64:latest \
-              --amend ghcr.io/usesend/$APP_NAME-arm64:latest
+              $GHCR/$APP_NAME:latest \
+              --amend $GHCR/$APP_NAME-amd64:latest \
+              --amend $GHCR/$APP_NAME-arm64:latest
 
             docker manifest create \
-              ghcr.io/usesend/$APP_NAME:$GIT_SHA \
-              --amend ghcr.io/usesend/$APP_NAME-amd64:$GIT_SHA \
-              --amend ghcr.io/usesend/$APP_NAME-arm64:$GIT_SHA
+              $GHCR/$APP_NAME:$GIT_SHA \
+              --amend $GHCR/$APP_NAME-amd64:$GIT_SHA \
+              --amend $GHCR/$APP_NAME-arm64:$GIT_SHA
 
             docker manifest create \
-              ghcr.io/usesend/$APP_NAME:$APP_VERSION \
-              --amend ghcr.io/usesend/$APP_NAME-amd64:$APP_VERSION \
-              --amend ghcr.io/usesend/$APP_NAME-arm64:$APP_VERSION
+              $GHCR/$APP_NAME:$APP_VERSION \
+              --amend $GHCR/$APP_NAME-amd64:$APP_VERSION \
+              --amend $GHCR/$APP_NAME-arm64:$APP_VERSION
 
-            docker manifest push ghcr.io/usesend/$APP_NAME:latest
-            docker manifest push ghcr.io/usesend/$APP_NAME:$GIT_SHA
-            docker manifest push ghcr.io/usesend/$APP_NAME:$APP_VERSION
+            docker manifest push $GHCR/$APP_NAME:latest
+            docker manifest push $GHCR/$APP_NAME:$GIT_SHA
+            docker manifest push $GHCR/$APP_NAME:$APP_VERSION
           done
